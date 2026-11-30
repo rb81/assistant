@@ -1,5 +1,6 @@
 # Local runtime data and persistent container state
 data/
+.local/
 
 # Local environment/config files and secrets
 .env

@@ -102,6 +102,31 @@ def test_native_services_render_structured_rows_and_keep_one_application():
     with tempfile.TemporaryDirectory() as root:
         asyncio.run(scenario(Path(root)))
 
+def test_goal_supervision_uses_catalog_choices_and_keeps_the_selected_scope_in_the_draft(tmp_path):
+    from assistant_agent.management_api import ManagementService
+    from assistant_agent.management_tui import OptionField
+
+    service = ManagementService(tmp_path)
+    try:
+        catalog = service.configuration_v2(include_source=False, instructions=False)
+    finally:
+        service.close()
+
+    async def scenario():
+        async with running(tmp_path) as (ui, pipe):
+            ui.backend.field_metadata = {field["key"]: field["metadata"] for field in catalog["settings"]}
+            ui.go("Form:catalog:goal_supervision")
+            scope = ui.form["AGENT_GOAL_SUPERVISION_SCOPE"]
+            assert isinstance(scope, OptionField)
+            assert scope.text == "off"
+            assert dict(scope.values)["reminders"] == "All reminder runs"
+            pipe.send_text("\x1b[B\x1b[B\r")
+            await wait_for(lambda: scope.text == "reminders")
+            ui.keep_draft()
+            assert ui.backend.values["AGENT_GOAL_SUPERVISION_SCOPE"] == "reminders"
+
+    asyncio.run(scenario())
+
 
 def test_approval_inbox_uses_summary_and_keeps_original_optional(tmp_path):
     async def scenario():

@@ -138,9 +138,10 @@ def configuration_errors(config: AppConfig) -> list[str]:
     return errors
 
 
-def _client(config: AppConfig) -> LlmClient:
+def supervisor_client(config: AppConfig, **options) -> LlmClient:
     model = config.get("agent.security.development.model", "").strip()
-    return LlmClient(config, model=model or None, temperature=0, allow_fallback=False, route="development")
+    return LlmClient(config, model=model or None, temperature=0, allow_fallback=False,
+                     route="development", **options)
 
 
 def _unique_object(pairs):
@@ -158,7 +159,7 @@ def review_web_page(config, url, title, markdown):
         errors = configuration_errors(config)
         if errors:
             raise SupervisorError("; ".join(errors))
-        response = _client(config).chat([
+        response = supervisor_client(config).chat([
             {"role": "system", "content": WEB_PAGE_INSTRUCTIONS},
             {"role": "user", "content": json.dumps({"url": url, "title": title, "markdown": markdown}, ensure_ascii=False)},
         ], [])
@@ -196,7 +197,7 @@ def review(config, brief: dict | None, version: dict, hosts: list[str], *, final
         if type(final) is not bool:
             raise SupervisorError("Development review final must be a boolean")
         evidence = {key: value for key, value in version.items() if key != "created_at"}
-        client = _client(config)
+        client = supervisor_client(config)
         # Never route this payload through task history, summaries, or clipping.
         messages = [
             {"role": "system", "content": FINAL_INSTRUCTIONS if standalone else INSTRUCTIONS},

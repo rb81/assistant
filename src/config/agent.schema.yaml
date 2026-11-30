@@ -56,8 +56,8 @@ model_sections:
     enabled: agent.security.decision_model.enabled
     provider: agent.security.decision_model.provider
   - id: development
-    title: Development supervisor
-    paths: [agent.security.development., agent.model_routes.development.]
+    title: Development & goal supervisor
+    paths: [agent.security.development., agent.model_routes.development., agent.goal_supervision.]
     summary: [agent.security.development.model]
     selectors: [agent.model_routes.development.provider, agent.security.development.model,
                 agent.model_routes.development.fallbacks]
@@ -123,6 +123,33 @@ model_sections:
     enabled: agent.model_service.enabled
     provider_url: https://openrouter.ai/api/v1
 settings:
+  agent.goal_supervision.scope:
+    type: str
+    label: Goal supervision
+    description: "Set a task goal and review completion using the existing development supervisor model. Adds model requests charged to the task budget. Saved changes require applying settings."
+    enum: ["off", all, reminders, scheduled_scripts, requests]
+    choice_labels:
+      "off": "Off"
+      all: All tasks
+      reminders: All reminder runs
+      scheduled_scripts: Scheduled script runs
+      requests: On-demand tasks (not reminders)
+    selection: single
+  agent.goal_supervision.max_corrections:
+    label: Maximum goal corrections
+    description: "How many correction turns may follow rejected completion attempts before pausing for review. Applies across retries and goal updates; use 0 to pause on the first rejection."
+  agent.goal_supervision.max_review_calls:
+    label: Maximum calls per goal review
+    description: "Bounds each goal review, including read-only evidence retrieval. An unfinished review pauses the task instead of approving it."
+  agent.goal_supervision.max_prompt_chars:
+    label: Goal review context limit
+    description: "Maximum prompt and tool-schema characters per supervisor request. Evidence is read in bounded pages; exceeding this limit pauses for review without silently clipping evidence."
+  agent.goal_supervision.max_tokens:
+    label: Goal supervisor output capacity
+    description: "Maximum output tokens per goal-supervision request, shared with reasoning. All reported usage counts toward the task's lifetime token ceiling."
+  agent.goal_supervision.timeout_seconds:
+    label: Goal supervisor timeout
+    description: "Timeout in seconds per goal-supervision request. Failed or uncertain reviews pause the task; they are not automatically retried."
   agent.naming.max_tokens_per_call:
     label: Naming output tokens
     minimum: 64
@@ -388,7 +415,7 @@ settings:
     model_blank_label: Provider default
     model_blank_source: provider_default
   agent.security.development.model:
-    description: "Select the model used by the development supervisor."
+    description: "Select the model used for development authorization and optional goal supervision. Each uses separate instructions; goal review cannot grant permissions."
   agent.database.password:
     secret: true
   agent.database.url:

@@ -23,6 +23,57 @@ from assistant_agent.tool_result_cache import ToolResultCache
 
 
 class ToolResultCacheTest(unittest.TestCase):
+    def test_large_json_command_output_preserves_flags_without_restoring_large_lists(self):
+        with tempfile.TemporaryDirectory() as root:
+            cache = ToolResultCache(AppConfig({"agent": {"filesystem": {"shared_root": root}}}))
+            stdout = json.dumps({"status": "ok", "changed": False, "count": 400,
+                                 "models": ["x" * 50000]})
+            result = cache.model_result(1, "command_execute", {"stdout": stdout, "exit_code": 0})
+            self.assertEqual(result["stdout_json"]["changed"], False)
+            self.assertEqual(result["stdout_json"]["count"], 400)
+            self.assertTrue(result["stdout_json"]["models_omitted"])
+            self.assertLess(len(json.dumps(result)), 3000)
+            self.assertIn("next_offset", result["retrieval"])
+            self.assertIn("Do not rerun", result["retrieval"])
+            self.assertEqual(json.loads(Path(result["cached_output_path"]).read_text())["result"]["stdout"], stdout)
+
+    def test_unstructured_command_output_does_not_invent_structured_flags(self):
+        with tempfile.TemporaryDirectory() as root:
+            cache = ToolResultCache(AppConfig({"agent": {"filesystem": {"shared_root": root}}}))
+            result = cache.model_result(1, "command_execute", {"stdout": "Progress: done"})
+            self.assertNotIn("stdout_json", result)
+            self.assertIn("cached_output_path", result)
+
+    def test_json_summary_bounds_fields_and_reserved_names_without_altering_cached_output(self):
+        with tempfile.TemporaryDirectory() as root:
+            cache = ToolResultCache(AppConfig({"agent": {"filesystem": {"shared_root": root}}}))
+            cases = [
+                {"content": "x" * 50000, "cached_output_data": ["x" * 50000]},
+                {str(i): i for i in range(1000)},
+                {str(i): "x" * 900 for i in range(20)},
+                {"x" * 20000: 1},
+            ]
+            for fields in cases:
+                with self.subTest(fields=list(fields)[:2]):
+                    stdout = json.dumps({"changed": False, **fields})
+                    result = cache.model_result(1, "command_execute", {"stdout": stdout})
+                    self.assertFalse(result["stdout_json"]["changed"])
+                    self.assertLessEqual(len(json.dumps(result["stdout_json"])), 8192)
+                    self.assertLessEqual(len(result["stdout_json"]), 32)
+                    self.assertEqual(json.loads(Path(result["cached_output_path"]).read_text())["result"]["stdout"], stdout)
+                    if "content" in fields:
+                        self.assertTrue(result["stdout_json"]["content_omitted"])
+                        self.assertTrue(result["stdout_json"]["cached_output_data_omitted"])
+                    else:
+                        self.assertTrue(result["stdout_json_truncated"])
+
+    def test_nonfinite_json_command_output_does_not_invent_structured_flags(self):
+        with tempfile.TemporaryDirectory() as root:
+            cache = ToolResultCache(AppConfig({"agent": {"filesystem": {"shared_root": root}}}))
+            result = cache.model_result(1, "command_execute", {"stdout": '{"count":NaN}'})
+            self.assertNotIn("stdout_json", result)
+            self.assertIn("cached_output_path", result)
+
     def test_cached_file_reads_remain_bounded_even_when_full_read_is_requested(self):
         from unittest.mock import MagicMock
         from assistant_agent.tools import ToolRuntime

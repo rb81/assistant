@@ -2,6 +2,14 @@
 
 ## Unreleased: Server and client management refresh
 
+- Add configurable goal supervision for all tasks, reminders, scheduled scripts,
+  or on-demand tasks, off by default. Persist goals, review completion and failure
+  proposals with read-only evidence retrieval, and return bounded correction
+  feedback before automatic final delivery. Existing task budgets and approval
+  controls remain enforced. Scope and limits use the shared API/TUI/client
+  settings catalog and the existing development supervisor model.
+- Preserve bounded scalar flags from JSON command output and clarify paginated
+  cache retrieval, avoiding unnecessary reruns merely to inspect results.
 - Preserve the chat-completions adapter and saved credential fallback when
   upgrading legacy implicit non-OpenRouter model endpoints. Previously migrated
   installations need to select the OpenAI-compatible provider explicitly.

@@ -378,7 +378,8 @@ AGENT_MEDIATED_TOOLS = {
     "workstream_list", "workstream_read",
 }
 WORKER_INTERNAL_TOOLS = {
-    "research_complete", "research_failed", "research_request_human_input", "task_complete", "task_failed",
+    "read_task_evidence", "research_complete", "research_failed", "research_request_human_input",
+    "task_complete", "task_failed",
 }
 
 # Public entry points are candidates for review, not automatically required API

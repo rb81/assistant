@@ -148,6 +148,7 @@ BASIC_SETTINGS = {
     "AGENT_SEARCH_OPENROUTER_ENABLED", "AGENT_SEARCH_EXA_ENABLED", "AGENT_SEARCH_PRIMARY_PROVIDER",
     "AGENT_SEARCH_EXA_API_KEY", "AGENT_WEB_FETCH_ENABLED",
     "AGENT_MEMORY_STEWARD_ENABLED",
+    "AGENT_GOAL_SUPERVISION_SCOPE",
     "AGENT_WORKSPACE_INDEX_ENABLED", "AGENT_EMBEDDINGS_ENABLED", "AGENT_EMBEDDINGS_MODEL",
     "AGENT_EMBEDDINGS_BASE_URL",
 }
@@ -184,6 +185,9 @@ CATALOG_GROUPS = {
     "telegram": ("Telegram limits", "telegram", "Download size, rate limits, and task status messages."),
     "transcription": ("Transcription service", "transcription", "The local speech-to-text service and its model."),
     "supervisor": ("Health monitor", None, "When stalled tasks are flagged and how email approvals escalate."),
+    "goal_supervision": ("Goal supervision", None,
+                        "Set verifiable goals and review task completion using the development supervisor model. "
+                        "Adds model requests within existing task budgets; does not grant permissions."),
     "filesystem": ("Shared files", None, "The shared folder the assistant can read and write, and its limits."),
     "tool_result_cache": ("Tool result cache", None, "Stores large tool outputs on disk instead of in prompts."),
     "artifacts": ("Attachments & malware scanning", "security",
@@ -371,6 +375,7 @@ def configuration_group_details():
                                  "advanced:Research and notifications"} or group_name in {
                                      "llm", "model_routes", "routing", "fusion", "deep_research",
                                      "speech", "tools",
+                                     "goal_supervision",
                                  } else
             "knowledge" if owner in {"advanced:Memory and workspace indexing", "advanced:Web search"}
             or group_name in {"memory", "context", "workspace", "filesystem", "tool_result_cache",

@@ -847,6 +847,12 @@ def test_v2_configuration_exposes_settings_and_only_redacted_credentials(tmp_pat
     assert any(item["key"] == "AGENT_LLM_OPENROUTER_API_KEY" and item["value"] == ""
                and item["secret"] for item in result["settings"])
     settings = {item["key"]: item for item in result["settings"]}
+    supervision = settings["AGENT_GOAL_SUPERVISION_SCOPE"]
+    assert supervision["value"] == "off" and supervision["data_type"] == "string"
+    assert supervision["metadata"]["enum"] == ["off", "all", "reminders", "scheduled_scripts", "requests"]
+    assert supervision["metadata"]["choice_labels"]["reminders"] == "All reminder runs"
+    assert supervision["metadata"]["level"] == "basic"
+    assert settings["AGENT_GOAL_SUPERVISION_MAX_CORRECTIONS"]["metadata"]["level"] == "advanced"
     from assistant_agent.settings_schema import catalog
     assert len(settings) == len(result["settings"]), "Every setting must have exactly one editor"
     assert {item["env"] for item in catalog()} <= settings.keys(), "No configured setting may be omitted"
@@ -856,6 +862,8 @@ def test_v2_configuration_exposes_settings_and_only_redacted_credentials(tmp_pat
     assert not settings["AGENT_CALENDAR_ZOHO_2_CLIENT_ID"]["metadata"]["help"].startswith("Zoho:")
     assert settings["AGENT_CALENDAR_DEFAULT_PROVIDER"]["metadata"]["choices"] == []
     groups = {group["id"]: group for group in result["groups"]}
+    assert groups["catalog:goal_supervision"]["basic"]
+    assert groups["catalog:goal_supervision"]["destination"] == "models"
     assert groups["calendar:zoho_2"]["parent"] == "calendar"
     assert groups["calendar:zoho_2"]["section"] == settings["AGENT_CALENDAR_ZOHO_CLIENT_ID"]["metadata"]["section"]
     assert groups["catalog:fusion"]["help"] and groups["catalog:fusion"]["parent"] is None
@@ -1018,6 +1026,13 @@ def test_model_settings_overview_is_complete_revision_bound_and_secret_safe(tmp_
         assert fields["AGENT_LLM_OPENROUTER_API_KEY"]["display_value"] == "Configured"
         assert fields["AGENT_LLM_OPENROUTER_API_KEY"]["value"] == fields["AGENT_LLM_OPENROUTER_API_KEY"]["default"] == ""
         sections = {section["id"]: section for section in current["sections"]}
+        assert "AGENT_GOAL_SUPERVISION_SCOPE" in {
+            field["key"] for field in sections["development"]["settings"]
+        }
+        assert any(link["group"] == "catalog:goal_supervision" and link["destination"] == "models"
+                   for link in sections["development"]["related_settings"])
+        assert any(link["group"] == "catalog:goal_supervision" and link["destination"] == "advanced"
+                   for link in sections["development"]["related_settings"])
         assert sections["task"]["selection_keys"] == [
             "AGENT_MODEL_ROUTES_TASK_PROVIDER", "AGENT_LLM_MODEL",
             "AGENT_MODEL_ROUTES_TASK_FALLBACKS",
@@ -1287,6 +1302,12 @@ def test_v2_catalog_settings_preview_save_and_reload(tmp_path):
             "AGENT_WEB_FETCH_ENABLED": "true",
             "AGENT_WEB_FETCH_BASE_URL": "https://scraper.example.test",
             "AGENT_WEB_FETCH_API_TOKEN": scraper_key,
+            "AGENT_GOAL_SUPERVISION_SCOPE": "reminders",
+            "AGENT_GOAL_SUPERVISION_MAX_CORRECTIONS": "3",
+            "AGENT_GOAL_SUPERVISION_MAX_REVIEW_CALLS": "12",
+            "AGENT_GOAL_SUPERVISION_MAX_PROMPT_CHARS": "65536",
+            "AGENT_GOAL_SUPERVISION_MAX_TOKENS": "4096",
+            "AGENT_GOAL_SUPERVISION_TIMEOUT_SECONDS": "90",
         },
     }
     invalid = {**draft, "values": {"AGENT_LLM_TEMPERATURE": "not-a-number"}}
@@ -1325,6 +1346,12 @@ def test_v2_catalog_settings_preview_save_and_reload(tmp_path):
         {"AGENT_SEARCH_PRIMARY_PROVIDER": "unsupported"},
         {"AGENT_SEARCH_OPENROUTER_ENABLED": "false", "AGENT_SEARCH_EXA_ENABLED": "false"},
         {"AGENT_WEB_FETCH_ENABLED": "true", "AGENT_WEB_FETCH_BASE_URL": "https://scraper.example.test"},
+        {"AGENT_GOAL_SUPERVISION_SCOPE": "unsupported"},
+        {"AGENT_GOAL_SUPERVISION_MAX_CORRECTIONS": "-1"},
+        {"AGENT_GOAL_SUPERVISION_MAX_REVIEW_CALLS": "0"},
+        {"AGENT_GOAL_SUPERVISION_MAX_PROMPT_CHARS": "100"},
+        {"AGENT_GOAL_SUPERVISION_MAX_TOKENS": "0"},
+        {"AGENT_GOAL_SUPERVISION_TIMEOUT_SECONDS": "0"},
     ):
         assert not client.post("/v2/configuration/preview", headers=headers, json={
             "revision": current["revision"], "values": bad_values,
@@ -1361,6 +1388,12 @@ def test_v2_catalog_settings_preview_save_and_reload(tmp_path):
     assert saved.values["TASK_AGENT_WORKERS"] == "3"
     assert saved.values["SANDBOX_RUN_CPUS"] == "1.5"
     assert saved.values["AGENT_SEARCH_PRIMARY_PROVIDER"] == "exa"
+    assert saved.values["AGENT_GOAL_SUPERVISION_SCOPE"] == "reminders"
+    assert saved.values["AGENT_GOAL_SUPERVISION_MAX_CORRECTIONS"] == "3"
+    assert saved.values["AGENT_GOAL_SUPERVISION_MAX_REVIEW_CALLS"] == "12"
+    assert saved.values["AGENT_GOAL_SUPERVISION_MAX_PROMPT_CHARS"] == "65536"
+    assert saved.values["AGENT_GOAL_SUPERVISION_MAX_TOKENS"] == "4096"
+    assert saved.values["AGENT_GOAL_SUPERVISION_TIMEOUT_SECONDS"] == "90"
     assert saved.secret_values["AGENT_SEARCH_EXA_API_KEY"] == exa_key
     assert saved.secret_values["AGENT_WEB_FETCH_API_TOKEN"] == scraper_key
     assert {service for service, grants in saved.credential_grants().items() if "AGENT_SEARCH_EXA_API_KEY" in grants} == {

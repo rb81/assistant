@@ -560,7 +560,7 @@ class Installation:
         self.defaults = AppConfig(parsed or {})
         unsupported = [name for name in self.values if self.values[name] and
                        any(part in name for part in ("PASSWORD", "SECRET", "TOKEN", "API_KEY", "SIGNING_KEY"))
-                       and name not in ADVANCED_ENV_NAMES
+                       and not is_setting_name(name)
                        and not is_secret_name(name.removesuffix("_FILE"))]
         if unsupported:
             raise SetupError("Review unsupported credential settings before migration: " + ", ".join(sorted(unsupported)))
@@ -2718,6 +2718,9 @@ def draft_problems(instance):
             current = current.setdefault(part, {})
         current[leaf] = values[name]
     routing_config = AppConfig(routing_values)
+    from .goal_supervision_config import configuration_errors as goal_configuration_errors
+    for error in goal_configuration_errors(routing_config):
+        problem("advanced", error)
     from .reasoning import validate_config as validate_reasoning_config
     try:
         validate_reasoning_config(routing_config)

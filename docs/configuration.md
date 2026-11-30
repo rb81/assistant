@@ -79,6 +79,45 @@ Use a dedicated assistant mailbox. Set sender and recipient restrictions before
 enabling email intake or outbound email. See
 [email administration](email-administration.md) and [security](security.md).
 
+## Goal supervision
+
+Open **Goal supervision** from the model/workflow settings pages in the terminal
+or macOS app. Choose the shared model in **Development & goal supervisor** in the
+model overview. Goal review uses separate instructions from development
+authorization and cannot grant permissions.
+
+| Scope | Tasks reviewed |
+|---|---|
+| Off (`off`, default) | None |
+| All tasks (`all`) | All task-worker jobs |
+| All reminder runs (`reminders`) | Scheduled reminder jobs, including scripts |
+| Scheduled script runs (`scheduled_scripts`) | Only reminder jobs with an approved script binding |
+| On-demand tasks (`requests`) | Task-worker jobs that are not reminder runs |
+
+The supervisor sets and persists a goal before task execution, then reviews
+`task_complete` and proposed `task_failed` calls against recorded evidence.
+Recoverable omissions return feedback to the task assistant. Unfinished reviews,
+blocked completion attempts, and exhausted correction allowances pause for human
+review. Automatically routed final replies are sent only after completion review
+passes. Earlier channel sends cannot be undone; existing delivery verification
+and deduplication remain in place. Research
+workers are not reviewed independently; their parent task's completion is reviewed.
+
+Advanced controls default to two correction turns across the job's retries,
+eight model calls per review, a 64,000-character context limit, 2,048 output
+tokens per request, and a 60-second request timeout. Goal updates do not reset
+the correction allowance. Increase **Maximum goal corrections** to permit more
+corrections after a limit pause. All reported goal-supervisor usage counts toward
+the task's existing lifetime token ceiling. Model review adds cost and latency
+and is not a guarantee of correctness.
+
+Review, save, and apply settings to activate changes. Expert overrides use
+`AGENT_GOAL_SUPERVISION_SCOPE`, `AGENT_GOAL_SUPERVISION_MAX_CORRECTIONS`,
+`AGENT_GOAL_SUPERVISION_MAX_REVIEW_CALLS`, `AGENT_GOAL_SUPERVISION_MAX_PROMPT_CHARS`,
+`AGENT_GOAL_SUPERVISION_MAX_TOKENS`, and `AGENT_GOAL_SUPERVISION_TIMEOUT_SECONDS`.
+See [the agent lifecycle](agent-loop.md#goal-based-completion-review) for recovery
+and evidence boundaries.
+
 ## Integrations
 
 - [Calendar and Zoom](calendar-providers.md)

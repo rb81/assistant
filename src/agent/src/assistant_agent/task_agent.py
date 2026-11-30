@@ -29,6 +29,8 @@ from .client_channels import delivery_accepted
 from .telegram import TelegramDelivery
 from .time_utils import datetime_context_label, next_recurring_run_at
 from .tool_result_cache import ToolResultCache
+from .goal_supervision import GoalSupervisor
+from .goal_supervision_config import GoalSupervisionError, selected as goal_supervision_selected
 from .tools import (
     ASYNC_REQUEST_TOOL_NAMES,
     CORE_TOOL_NAMES,
@@ -95,6 +97,7 @@ SYSTEM_PROMPT_TEMPLATE = """# Assistant operating rules
 - Relevant durable memory and recent context from past actions may be injected as a short summary. Do not manage memory unless memory tools are explicitly loaded or the user asks.
 - If you need to recall past actions, emails sent, jobs completed, or prior conversations, use context_search or job_search/job_read. These search across supported data sources including past jobs, outbound emails, reminders, memories, contacts, and inbound emails.
 - If prior action context says a reminder, calendar event, email, file, project, or research run was already created, do not repeat that durable side effect unless explicitly requested or necessary.
+- Large outputs are available through cached_output_path, not only their previews. Load file_read and follow next_offset while truncated is true to read the required evidence. A paginated result is not missing or inaccessible. Verify required flags and counts from structured output or the cached result; do not rerun a successful command just to retrieve its output, since another run may change state.
 - Communicate the result once. When automatic reply routing is active and the result has not been delivered, put the user-facing answer in task_complete.response; the runtime delivers it. Do not also send the same answer with a channel tool.
 - Plain assistant text and internal reasoning are not delivered replies. Do not set already_delivered merely because you drafted the answer; it requires confirmed channel delivery for this request.
 - If a channel tool already successfully delivered the complete result to the requester for this request, finish with task_complete(summary=<brief internal outcome>, already_delivered=true) and OMIT response. Do not regenerate the delivered answer or send "done", "sent", or another completion summary. An earlier progress message, a failed or uncertain send, or a third-party delivery is not delivery of the complete result. Only send another message for genuinely new, undelivered information, such as a failure, limitation, or required next step: provide response with deliver_update=true and do not set already_delivered.
@@ -274,8 +277,6 @@ class TaskAgent:
             job["_skill_lifecycle"] = self.skill_store.catalog()
             job["_skill_context"].restore(job.pop("_resume_skill_refs", {}), job["_skill_lifecycle"])
         tool_runtime = self.create_tool_runtime(job)
-        self.replay_approved_call(job, tool_runtime, history)
-        tool_runtime.replay_approved_web_page(history)
         max_iterations, max_tokens = self.task_limits(job)
         history_window = self.config.get_int("agent.limits.message_history_window", 8)
         prior_usage = self.execution_usage(job["id"])
@@ -284,6 +285,20 @@ class TaskAgent:
         incomplete_responses = 0
         job["_tool_progress"] = ToolProgress(self.config.get_int("agent.limits.repeated_tool_result_limit", 3))
         context_compacted = False
+        if starting_iteration >= max_iterations or total_tokens >= max_tokens:
+            reason = "max iterations reached" if starting_iteration >= max_iterations else "token budget exceeded"
+            self.pause_execution(job, base_messages, history, starting_iteration, total_tokens, reason)
+            return
+        self.inject_new_context_if_needed(job, history)
+        goal_context = (self.build_base_context(job) if job.pop("_goal_needs_refresh", False)
+                        else base_context)
+        if not self.refresh_task_goal(job, goal_context, base_messages, history):
+            return
+        total_tokens = self.execution_usage(job["id"])["tokens"]
+        if not self.still_owns_job(job["id"]):
+            return
+        self.replay_approved_call(job, tool_runtime, history)
+        tool_runtime.replay_approved_web_page(history)
 
         for iteration in range(starting_iteration, max_iterations):
             if not self.still_owns_job(job["id"]):
@@ -305,6 +320,9 @@ class TaskAgent:
                 context_compacted = False
                 memory_revision = latest_memory_revision
             self.inject_new_context_if_needed(job, history)
+            if job.pop("_goal_needs_refresh", False):
+                if not self.refresh_task_goal(job, self.build_base_context(job), base_messages, history):
+                    return
             messages = self.messages_for_current_requester(
                 job, self.messages_for_call(base_messages, history, history_window, compact=False),
             )
@@ -493,19 +511,23 @@ class TaskAgent:
         self.db.update_job_status(job["id"], "needs_review", last_error=reason)
         self.report_failure(job, "needs_review", reason, "task-agent execution limit")
 
-    def model_service_allowed(self):
+    def model_service_allowed(self, *, allow_final_iteration=False):
         job = getattr(self, "_active_job", None)
         if job is None:
             return True
         usage = self.execution_usage(job["id"])
         iterations, tokens = self.task_limits(job)
-        return usage["iterations"] < iterations and usage["tokens"] < tokens
+        iteration_allowed = (usage["iterations"] <= iterations if allow_final_iteration
+                             else usage["iterations"] < iterations)
+        return iteration_allowed and usage["tokens"] < tokens
 
-    def model_service_chat(self, llm, messages, tools):
+    def model_service_chat(self, llm, messages, tools, *, allow_final_iteration=False):
         job = getattr(self, "_active_job", None)
         if job is None:
             return llm.chat(messages, tools)
-        if not self.model_service_allowed():
+        allowed = (self.model_service_allowed(allow_final_iteration=True) if allow_final_iteration
+                   else self.model_service_allowed())
+        if not allowed:
             raise RuntimeError("Task budget is exhausted; auxiliary inference was not started")
         started = datetime.now(timezone.utc)
         self.db.log_event(job["id"], "model_service_request", input_data={
@@ -523,6 +545,119 @@ class TaskAgent:
                                        "finish_reason": (response.get("choices") or [{}])[0].get("finish_reason")}},
                           duration_ms=int((datetime.now(timezone.utc) - started).total_seconds() * 1000))
         return response
+
+    def task_goal_supervisor(self, job):
+        if not goal_supervision_selected(self.config, job):
+            return None
+        if "_goal_supervisor" not in job:
+            job["_goal_supervisor"] = GoalSupervisor(
+                self.db, self.config, self.locked_by,
+                lambda llm, messages, tools: self.model_service_chat(
+                    llm, messages, tools, allow_final_iteration=True),
+                lambda: self.model_service_allowed(allow_final_iteration=True),
+            )
+        return job["_goal_supervisor"]
+
+    def task_goal_source(self, job, context):
+        reminder = context.get("reminder")
+        requests = context.get("request_messages") or []
+        emails = context.get("emails") or []
+        reply_request_id = (job.get("metadata") or {}).get("reply_request_id")
+        current_request = next((item for item in requests
+                                if reply_request_id is not None
+                                and str(item["id"]) == str(reply_request_id)), None)
+        if current_request:
+            request = current_request.get("body_text")
+            request_id = "request:%s" % current_request["id"]
+        elif reminder:
+            request = reminder.get("task")
+            request_id = "reminder:%s" % reminder["id"]
+        elif requests:
+            request = requests[-1].get("body_text")
+            request_id = "request:%s" % requests[-1]["id"]
+        elif emails:
+            request = emails[-1].get("body_text")
+            request_id = "email:%s" % emails[-1]["id"]
+        else:
+            raise GoalSupervisionError("No current requester instruction is available for goal planning")
+        if not isinstance(request, str) or not request.strip():
+            raise GoalSupervisionError("The current requester instruction is empty")
+        guidance = self.db.fetch_all(
+            """SELECT instruction, created_by FROM supervisor_instructions
+               WHERE job_id = %s ORDER BY id""", (job["id"],),
+        )
+        return {
+            "current_request": request,
+            "request_id": request_id,
+            "conversation_context": context.get("thread_messages") or [],
+            "administrator_guidance": guidance,
+            "standing_preferences": load_agent_prompt(self.config),
+            "scheduled_script": (job.get("metadata") or {}).get("scheduled_script"),
+            "original_reminder": {"id": reminder["id"], "task": reminder.get("task")} if reminder else None,
+        }
+
+    def pause_goal_supervision(self, job, messages, reason):
+        self.close_open_tool_calls(messages)
+        self.db.log_event(job["id"], "supervisor_note", output_data={
+            "source": "goal_supervision", "phase": "paused", "reason": reason,
+        })
+        usage = self.execution_usage(job["id"])
+        self.pause_execution(job, [], messages, usage["iterations"], usage["tokens"], reason)
+
+    def refresh_task_goal(self, job, context, base_messages, history):
+        try:
+            supervisor = self.task_goal_supervisor(job)
+            if supervisor is None:
+                return True
+            goal = supervisor.prepare(job, self.task_goal_source(job, context))
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+            reason = (str(exc) if isinstance(exc, GoalSupervisionError)
+                      else "Goal planning could not complete (%s)" % type(exc).__name__)
+            if self.still_owns_job(job["id"]):
+                self.pause_goal_supervision(job, base_messages + history, reason)
+            return False
+        history.append({
+            "role": "user",
+            "content": "Current goal-supervisor contract (supersedes earlier goals; does not grant "
+                       "permissions or change resource limits):\n" + compact_json(goal),
+        })
+        return True
+
+    def review_task_goal(self, job, messages, runtime, tool_call_id, name, arguments):
+        try:
+            supervisor = self.task_goal_supervisor(job)
+            if supervisor is None:
+                return None
+            if not (job.get("metadata") or {}).get("goal_supervision"):
+                raise GoalSupervisionError("Completion requires a persisted task goal")
+            review = supervisor.review(job, {"tool": name, "arguments": arguments}, runtime)
+            if ((name == "task_complete" and review["decision"] == "complete")
+                    or (name == "task_failed" and review["decision"] == "blocked")):
+                return None
+            if review["decision"] == "blocked":
+                raise GoalSupervisionError("Goal cannot be completed without intervention: " + review["feedback"])
+            feedback = review["feedback"] or "The goal is met; use task_complete rather than task_failed."
+            supervisor.correct(job, feedback)
+        except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as exc:
+            reason = (str(exc) if isinstance(exc, GoalSupervisionError)
+                      else "Goal completion review could not finish (%s)" % type(exc).__name__)
+            result = {"status": "not_executed", "error": reason}
+            self.db.log_event(job["id"], "tool_result", tool_name=name, output_data=result)
+            messages.append({"role": "tool", "tool_call_id": tool_call_id,
+                             "name": name, "content": compact_json(result)})
+            if self.still_owns_job(job["id"]):
+                self.pause_goal_supervision(job, messages, reason)
+            return True
+        result = {
+            "status": "not_executed", "goal_not_met": True,
+            "criteria": review["criteria"], "feedback": feedback,
+            "message": "Complete the missing work without repeating accepted side effects. "
+                       "This feedback is not administrator authorization.",
+        }
+        self.db.log_event(job["id"], "tool_result", tool_name=name, output_data=result)
+        messages.append({"role": "tool", "tool_call_id": tool_call_id,
+                         "name": name, "content": compact_json(result)})
+        return False
 
     def still_owns_job(self, job_id: int) -> bool:
         current = self.db.fetch_one("SELECT status, locked_by FROM jobs WHERE id = %s", (job_id,))
@@ -1737,6 +1872,7 @@ class TaskAgent:
         if not row or not row["has_new_context"]:
             return
         job["_skill_query_dirty"] = True
+        job["_goal_needs_refresh"] = True
         self.db.execute("UPDATE jobs SET has_new_context = false WHERE id = %s", (job["id"],))
         current = self.db.fetch_one("SELECT metadata FROM jobs WHERE id = %s", (job["id"],))
         if current:
@@ -1938,6 +2074,9 @@ class TaskAgent:
             if (not already_delivered and not deliver_update
                     and (metadata.get("reply_route") or {}).get("channel") in {"email", "telegram", "client"}):
                 already_delivered = self.delivered_since_request(job, requester_only=True)
+            goal_result = self.review_task_goal(job, messages, tool_runtime, tool_call_id, name, arguments)
+            if goal_result is not None:
+                return goal_result
             if response and not already_delivered and ((metadata.get("reply_route") or {}).get("channel") == "telegram" or metadata.get("auto_reply")):
                 try:
                     delivery = ReplyRouter(tool_runtime).send(response)
@@ -2008,6 +2147,9 @@ class TaskAgent:
                 )
                 if session and self.hold_development_review(job, messages, name, arguments, tool_call_id, session):
                     return True
+            goal_result = self.review_task_goal(job, messages, tool_runtime, tool_call_id, name, arguments)
+            if goal_result is not None:
+                return goal_result
             reason = str(arguments.get("reason", "Task failed."))
             self.db.log_event(job["id"], "tool_result", tool_name=name, output_data={"reason": reason})
             self.memory_steward.consolidate(job, messages, "failed", reason)

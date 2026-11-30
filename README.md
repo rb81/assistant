@@ -23,6 +23,7 @@ Upgrading from V1? Start with the
 | **Research and writing** | Answer questions, investigate topics, and produce reports. |
 | **Files** | Read documents, process attachments, and create files. |
 | **Code execution** | Run scripts in an isolated sandbox with approval controls. |
+| **Goal supervision** | Optionally review task completion against persisted goals and return correction feedback. |
 | **Reminders and calendars** | Schedule reminders and connect calendars and meeting services. |
 | **Memory** | Organize related work and retain searchable context. |
 | **Channels** | Use email, Telegram with voice support, or the macOS app. |

@@ -48,6 +48,12 @@ reasoning/signature state is retained for continuations and checkpoints, not
 presented as the visible answer. Checkpoints remain sensitive conversation data.
 Cache-file reads are capped at 8192 bytes and return an explicit next offset,
 preventing one full-file read from restoring the original oversized result.
+JSON-object command output also exposes bounded top-level scalar fields through
+`stdout_json`; nested or large fields remain explicitly omitted with a cache
+pointer. The summary is capped at 32 entries and 8192 serialized bytes;
+`stdout_json_truncated` marks additional fields available in the cache.
+Pagination is a retrieval mechanism, not an access failure. Retrieve
+the remaining evidence instead of rerunning an executed command.
 Budget stops checkpoint without launching another summarization or memory
 consolidation request.
 
@@ -218,6 +224,38 @@ jobs and research-worker jobs, and detects:
 Flagged running jobs move to `needs_review` and release their locks. Existing
 failure-like review states receive deduplicated admin notifications; expected
 input waits are excluded.
+
+## Goal-based completion review
+
+Optional goal supervision is separate from the rule-based health monitor and
+development authorization. It reuses the development model/provider with its
+own instructions and no fallback. [Configure the scope](configuration.md#goal-supervision)
+for all task-worker jobs, reminder runs, scheduled scripts, or non-reminder jobs.
+It is off by default.
+
+A goal and verifiable criteria are persisted in `jobs.metadata.goal_supervision`
+before the task loop. The goal survives compaction, retries, and resumes. New
+requester instructions or administrator guidance update it without resetting
+the correction counter. Completion review uses a task-activity manifest and
+read-only, paginated retrieval of full recorded events or task-recorded files.
+Cached-file reads retain their normal task-scope and filesystem checks.
+Neither the task's summary nor omitted output establishes success.
+
+Before automatic final delivery, `task_complete` is reviewed against every
+criterion. A rejected attempt returns a `not_executed` tool result with missing
+criteria and actionable feedback; the task keeps running. A proposed
+`task_failed` is also reviewed so recoverable omissions do not become failures.
+Existing approval, delivery, ownership, and new-context checks remain enforced.
+The reviewer can only read recorded evidence. It cannot authorize actions,
+increase budgets, or undo earlier sends.
+
+Correction, review-call, prompt, output, and timeout limits bound supervision.
+Reported model usage is logged as an auxiliary service and counts toward the
+task's lifetime token ceiling. Incomplete or invalid decisions, uncertain model
+failures, oversized context, exhausted allowances, and completion blockers pause
+for review rather than approving the task. Goals, criterion assessments, and
+evidence-read diagnostics are logged as `supervisor_note` events. Review does
+not automatically replay scripts or messages.
 
 ## Heartbeat Behavior
 

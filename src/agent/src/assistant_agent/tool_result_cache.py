@@ -17,6 +17,10 @@ SOURCE_REPLAY_TOOLS = {"email_read", "web_fetch"}
 CACHE_METADATA_PREFIX = "cached_output_"
 
 
+def _reject_nonfinite_constant(value: str):
+    raise ValueError("Nonfinite JSON constant: " + value)
+
+
 def compact_json(value: Any) -> str:
     return json.dumps(json_safe(value), default=str, ensure_ascii=True, sort_keys=True)
 
@@ -68,8 +72,26 @@ class ToolResultCache:
         reduced = self.redact_result(tool_name, cached)
         reduced["retrieval"] = (
             "The full result is stored at cached_output_path. Use file_read with bounded "
-            "offset/max_bytes to retrieve omitted details. Omitted lists are not empty lists."
+            "offset/max_bytes to retrieve omitted details. If truncated is true, continue with "
+            "next_offset until the required evidence is read. Pagination is not an access failure. "
+            "Omitted lists are not empty lists. Do not rerun an executed command merely to read its output."
         )
+        if tool_name == "command_execute" and isinstance(result.get("stdout"), str):
+            try:
+                structured = json.loads(result["stdout"], parse_constant=_reject_nonfinite_constant)
+            except (ValueError, RecursionError):
+                structured = None
+            if isinstance(structured, dict):
+                summary = {}
+                for key, value in structured.items():
+                    candidate = self._redact_cached_nested_values(
+                        {**summary, key: value}, cached["cached_output_path"], preserve_metadata=False,
+                    )
+                    if len(candidate) > 32 or len(compact_json(candidate).encode("utf-8")) > 8192:
+                        reduced["stdout_json_truncated"] = True
+                        break
+                    summary = candidate
+                reduced["stdout_json"] = summary
         return reduced
 
     def should_cache(self, tool_name: str, result: dict[str, Any]) -> bool:
@@ -245,12 +267,12 @@ class ToolResultCache:
         clean = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(tool_name or "tool")).strip("-")
         return clean[:80] or "tool"
 
-    def _redact_cached_nested_values(self, result: dict[str, Any], cached_path: str) -> dict[str, Any]:
+    def _redact_cached_nested_values(self, result: dict[str, Any], cached_path: str,
+                                    *, preserve_metadata: bool = True) -> dict[str, Any]:
         redacted = dict(result)
         for key, value in list(redacted.items()):
-            if key.startswith(CACHE_METADATA_PREFIX) or key in TEXT_OUTPUT_FIELDS:
-                continue
-            if key.endswith("_omitted") or key.endswith("_bytes"):
+            if preserve_metadata and (key.startswith(CACHE_METADATA_PREFIX) or key in TEXT_OUTPUT_FIELDS
+                                      or key.endswith("_omitted") or key.endswith("_bytes")):
                 continue
             if isinstance(value, (dict, list)):
                 redacted[key] = self._omitted_message(key, cached_path)

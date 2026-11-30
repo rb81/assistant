@@ -28,6 +28,19 @@ from assistant_agent.secret_store import read_secret
 
 
 class ConfigTest(unittest.TestCase):
+    def test_goal_supervision_scope_remains_text_in_defaults_and_overrides(self):
+        defaults = Path(__file__).resolve().parents[2] / "config/agent.yaml"
+        with patch.dict(os.environ, {"AGENT_CONFIG": str(defaults)}, clear=True):
+            self.assertEqual(load_config().get("agent.goal_supervision.scope"), "off")
+        for scope in ("off", "all", "reminders", "scheduled_scripts", "requests"):
+            with self.subTest(scope=scope), patch.dict(os.environ, {
+                "AGENT_CONFIG": str(defaults), "AGENT_GOAL_SUPERVISION_SCOPE": scope,
+                "AGENT_GOAL_SUPERVISION_MAX_CORRECTIONS": "3",
+            }, clear=True):
+                config = load_config()
+                self.assertEqual(config.get("agent.goal_supervision.scope"), scope)
+                self.assertEqual(config.get_int("agent.goal_supervision.max_corrections", 0), 3)
+
     def test_enabling_last_disabled_provider_clears_legacy_yaml_default(self):
         with tempfile.NamedTemporaryFile("w", encoding="utf-8") as config_file:
             config_file.write("agent:\n  providers:\n    disabled: [openai]\n")

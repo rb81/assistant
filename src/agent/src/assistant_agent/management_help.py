@@ -376,8 +376,9 @@ FIELD_HELP = {
                             "resources. It is not editable in-band; changing it externally can orphan "
                             "existing resources rather than migrate them.",
     "AGENT_SECURITY_DEVELOPMENT_MODEL": "Select a model available through the development route's provider. "
-                                            "Presets are not used. The supervisor uses its own tool-free instructions "
-                                            "and does not fall back to another model.",
+                                            "Development authorization stays tool-free. Optional goal supervision "
+                                            "uses separate instructions and read-only task evidence. Neither uses "
+                                            "presets or falls back to another model.",
     "AGENT_SECURITY_DEVELOPMENT_MAX_MINUTES": "Positive integer limiting the duration an administrator may authorize "
                                            "for a development session. Expiry stops further development execution.",
     "AGENT_SECURITY_DEVELOPMENT_MAX_RUNS": "Positive integer limiting the executions an administrator may authorize "

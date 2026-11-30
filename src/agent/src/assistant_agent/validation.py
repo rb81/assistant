@@ -194,6 +194,8 @@ def validate_role_config(role: str, config: AppConfig) -> list[str]:
                 errors.append("Security decision model: %s" % exc)
 
     if role in ("task-agent", "all"):
+        from .goal_supervision_config import configuration_errors as goal_configuration_errors
+        errors.extend(goal_configuration_errors(config))
         from .development_supervisor import configuration_errors
         errors.extend(configuration_errors(config))
         try:

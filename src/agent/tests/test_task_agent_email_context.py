@@ -73,6 +73,129 @@ class DeliveryAwareCompletionTest(unittest.TestCase):
             self.job, [], MagicMock(), "call", "task_complete", arguments, set(),
         )
 
+    def test_rejected_goal_keeps_task_running_without_sending_the_final_reply(self):
+        self.agent.config.values["agent"]["goal_supervision"] = {"scope": "all"}
+        self.job["metadata"]["goal_supervision"] = {"goal": {"objective": "Verify the result"}}
+        supervisor = self.job["_goal_supervisor"] = MagicMock()
+        supervisor.review.return_value = {
+            "decision": "continue", "criteria": [{"id": "c1", "status": "unknown"}],
+            "feedback": "Read the remaining cached output; do not rerun the command",
+        }
+        self.agent.db.fetch_all.return_value = []
+        messages = []
+        with patch("assistant_agent.task_agent.ReplyRouter") as router:
+            self.assertFalse(self.agent.handle_tool_call(
+                self.job, messages, MagicMock(), "call", "task_complete",
+                {"response": "Could not verify the count"}, set(),
+            ))
+        router.assert_not_called()
+        self.agent.db.update_job_status.assert_not_called()
+        self.agent.memory_steward.consolidate.assert_not_called()
+        supervisor.correct.assert_called_once()
+        self.assertTrue(json.loads(messages[-1]["content"])["goal_not_met"])
+
+    def test_goal_review_runs_before_automatic_final_delivery(self):
+        self.agent.config.values["agent"]["goal_supervision"] = {"scope": "all"}
+        self.job["metadata"]["goal_supervision"] = {"goal": {"objective": "Verify the result"}}
+        supervisor = self.job["_goal_supervisor"] = MagicMock()
+        order = []
+        supervisor.review.side_effect = lambda *args: order.append("review") or {"decision": "complete"}
+        self.agent.db.fetch_all.return_value = []
+        self.agent.db.fetch_one.side_effect = [
+            None, {"has_new_context": False}, {"has_new_context": False}, {"id": 7},
+        ]
+        with patch("assistant_agent.task_agent.ReplyRouter") as router:
+            router.return_value.send.side_effect = lambda *args: order.append("delivery") or {"status": "sent"}
+            self.assertTrue(self.complete({"response": "Verified the report"}))
+        self.assertEqual(order, ["review", "delivery"])
+
+    def test_unfinished_goal_review_pauses_instead_of_approving_or_delivering(self):
+        from assistant_agent.goal_supervision_config import GoalSupervisionError
+        self.agent.config.values["agent"]["goal_supervision"] = {"scope": "all"}
+        self.job["metadata"]["goal_supervision"] = {"goal": {"objective": "Verify the result"}}
+        supervisor = self.job["_goal_supervisor"] = MagicMock()
+        supervisor.review.side_effect = GoalSupervisionError("Goal review call limit reached")
+        self.agent.db.fetch_all.return_value = []
+        self.agent.still_owns_job = MagicMock(return_value=True)
+        self.agent.pause_goal_supervision = MagicMock()
+        with patch("assistant_agent.task_agent.ReplyRouter") as router:
+            self.assertTrue(self.complete({"response": "Could not verify the count"}))
+        router.assert_not_called()
+        self.agent.pause_goal_supervision.assert_called_once()
+        self.agent.memory_steward.consolidate.assert_not_called()
+
+    def test_recoverable_failure_returns_feedback_but_a_verified_blocker_can_fail(self):
+        self.agent.config.values["agent"]["goal_supervision"] = {"scope": "all"}
+        self.job["metadata"]["goal_supervision"] = {"goal": {"objective": "Verify the result"}}
+        supervisor = self.job["_goal_supervisor"] = MagicMock()
+        supervisor.review.return_value = {
+            "decision": "continue", "criteria": [], "feedback": "Read the cached result",
+        }
+        self.assertFalse(self.agent.handle_tool_call(
+            self.job, [], MagicMock(), "call", "task_failed", {"reason": "Output is paginated"}, set(),
+        ))
+        self.agent.db.update_job_status.assert_not_called()
+        supervisor.review.return_value = {
+            "decision": "blocked", "criteria": [], "feedback": "Required service is unavailable",
+        }
+        self.assertTrue(self.agent.handle_tool_call(
+            self.job, [], MagicMock(), "call", "task_failed", {"reason": "Required service is unavailable"}, set(),
+        ))
+        self.agent.db.update_job_status.assert_called_once_with(
+            7, "failed", last_error="Required service is unavailable",
+        )
+
+    def test_final_iteration_can_review_completion_but_cannot_add_task_inference(self):
+        self.agent._active_job = self.job
+        self.agent.execution_usage = MagicMock(return_value={"iterations": 50, "tokens": 20})
+        self.agent.task_limits = MagicMock(return_value=(50, 100))
+        self.assertFalse(self.agent.model_service_allowed())
+        self.assertTrue(self.agent.model_service_allowed(allow_final_iteration=True))
+        self.agent.execution_usage.return_value = {"iterations": 50, "tokens": 100}
+        self.assertFalse(self.agent.model_service_allowed(allow_final_iteration=True))
+
+    def test_new_request_on_a_reminder_thread_updates_the_goal_source(self):
+        context = {
+            "reminder": {"id": 1, "task": "Run the weekly monitor"},
+            "request_messages": [{"id": 42, "body_text": "Read the existing output in pages"}],
+        }
+        self.agent.db.fetch_all.return_value = []
+        with patch("assistant_agent.task_agent.load_agent_prompt", return_value=""):
+            source = self.agent.task_goal_source(self.job, context)
+        self.assertEqual(source["current_request"], "Read the existing output in pages")
+        self.assertEqual(source["request_id"], "request:42")
+        self.assertEqual(source["original_reminder"]["task"], "Run the weekly monitor")
+
+    def test_approved_replays_require_successful_goal_preparation(self):
+        for prepared in (False, True):
+            with self.subTest(prepared=prepared):
+                order = []
+                self.agent.create_llm = MagicMock()
+                self.agent.name_job = MagicMock()
+                self.agent.name_pending_workstream = MagicMock()
+                self.agent.build_base_context = MagicMock(side_effect=[{}, {"new_request": True}])
+                self.agent.messages_from_base_context = MagicMock(return_value=[])
+                self.agent.admin_review_resume_messages = MagicMock(return_value=[])
+                self.agent.initial_tool_names = MagicMock(return_value=set())
+                self.agent.resume_history = MagicMock(return_value=[])
+                runtime = MagicMock()
+                self.agent.create_tool_runtime = MagicMock(return_value=runtime)
+                self.agent.task_limits = MagicMock(return_value=(1, 100))
+                self.agent.execution_usage = MagicMock(return_value={"iterations": 0, "tokens": 0})
+                self.agent.still_owns_job = MagicMock(side_effect=[True, False])
+                def inject(job, history):
+                    job["_goal_needs_refresh"] = True
+                    order.append("new context")
+                self.agent.inject_new_context_if_needed = MagicMock(side_effect=inject)
+                self.agent.refresh_task_goal = MagicMock(side_effect=lambda *args: order.append("goal") or prepared)
+                self.agent.replay_approved_call = MagicMock(side_effect=lambda *args: order.append("approved call"))
+                runtime.replay_approved_web_page.side_effect = lambda *args: order.append("approved page")
+                with patch("assistant_agent.task_agent.skills_enabled", return_value=False):
+                    self.agent.process_job(self.job)
+                self.assertEqual(order, ["new context", "goal", "approved call", "approved page"]
+                                 if prepared else ["new context", "goal"])
+                self.assertTrue(self.agent.refresh_task_goal.call_args.args[1]["new_request"])
+
     def test_confirmed_requester_delivery_skips_duplicate(self):
         self.agent.db.fetch_all.return_value = [{"channel": "email", "destination": "User <USER@example.com>"}]
         with patch("assistant_agent.task_agent.ReplyRouter") as router:

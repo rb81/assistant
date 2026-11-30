@@ -266,6 +266,14 @@ agent:
     max_task_duration_minutes: 60
     email_approval_increase_factor: 1.2
 
+  goal_supervision:
+    scope: "off"
+    max_corrections: 2
+    max_review_calls: 8
+    max_prompt_chars: 64000
+    max_tokens: 2048
+    timeout_seconds: 60
+
   filesystem:
     shared_root: /data/share
     require_mount: true
