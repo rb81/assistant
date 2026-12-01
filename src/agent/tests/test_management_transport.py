@@ -417,6 +417,96 @@ def test_persistent_reader_failure_never_launches_an_executor(tmp_path, monkeypa
         service.close()
 
 
+def test_workspace_reader_routes_only_unscoped_reads_and_never_falls_back(tmp_path, monkeypatch):
+    from assistant_agent.management_api import ManagementExecutorUnavailable, ManagementService
+    from assistant_agent.management_contracts import DomainReadRequest
+
+    monkeypatch.setenv("ASSISTANT_MANAGEMENT_READER_URL", "http://management-reader:8766")
+    monkeypatch.delenv("ASSISTANT_MANAGEMENT_EXECUTOR_URL", raising=False)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/.management-token").write_text(TOKEN)
+    (tmp_path / "data/.management-token").chmod(0o600)
+    backend = Mock()
+    backend.return_value.request.return_value = {"legacy": True}
+    service = ManagementService(tmp_path, backend)
+    try:
+        for action in ("workspace.list", "workspace.read"):
+            payload = DomainReadRequest(action=action).model_dump()
+            with patch.object(service.reader_client, "post", return_value=httpx.Response(
+                    200, json={"result": {"ok": True}})) as post:
+                assert service.domain_read(payload) == {"ok": True}
+                assert post.call_args.kwargs["json"] == payload
+                assert post.call_args.kwargs["timeout"] == (180 if action == "workspace.read" else 15)
+            with patch.object(service.reader_client, "post", return_value=httpx.Response(503)):
+                with pytest.raises(ManagementExecutorUnavailable):
+                    service.domain_read(payload)
+        backend.assert_not_called()
+        for payload in (
+            DomainReadRequest(action="workspace.list", task_id=1),
+            DomainReadRequest(action="workspace.read", workstream_id=1),
+            DomainReadRequest(action="workspace.list", client_id="a" * 32),
+            DomainReadRequest(action="skills.list"),
+        ):
+            with patch.object(service.reader_client, "post") as post:
+                assert service.domain_read(payload.model_dump()) == {"legacy": True}
+                post.assert_not_called()
+    finally:
+        service.close()
+
+
+def test_persistent_workspace_reads_keep_file_boundaries(tmp_path):
+    import base64
+    import hashlib
+    from assistant_agent.config import AppConfig
+    from assistant_agent.management_reader import create_server
+
+    root = tmp_path / "share"
+    root.mkdir()
+    content = b"\x00workspace\xff"
+    (root / "sample.bin").write_bytes(content)
+    (root / "link.bin").symlink_to(root / "sample.bin")
+    (root / ".env").write_text("private")
+    (root / ".assistant").mkdir()
+    (root / ".assistant" / "private.txt").write_text("private")
+    config = AppConfig({"agent": {"filesystem": {"shared_root": str(root)}}})
+    pool = MagicMock()
+    server = create_server(("127.0.0.1", 0), TOKEN, config, pool)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with patch("assistant_agent.admin_commands.configured_secret_names", return_value=[]), \
+                httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False,
+                             headers={"Authorization": "Bearer " + TOKEN}) as api:
+            listing = api.post("/v1/read", json={
+                "request": "domain.read", "action": "workspace.list",
+                "arguments": {"path": ".", "offset": 0, "limit": 100},
+            })
+            assert listing.status_code == 200
+            assert [item["path"] for item in listing.json()["result"]["entries"]] == ["sample.bin"]
+            payload = {"request": "domain.read", "action": "workspace.read",
+                       "arguments": {"path": "sample.bin", "offset": 1, "limit": 4}}
+            response = api.post("/v1/read", json=payload)
+            assert response.status_code == 200
+            result = response.json()["result"]
+            assert base64.b64decode(result["content_base64"]) == content[1:5]
+            assert result["sha256"] == hashlib.sha256(content).hexdigest()
+            for path in ("link.bin", "../outside", ".env", ".assistant/private.txt"):
+                assert api.post("/v1/read", json={
+                    **payload, "arguments": {"path": path},
+                }).status_code == 409
+            for context in ({"task_id": 1}, {"workstream_id": 1}, {"client_id": "a" * 32}):
+                assert api.post("/v1/read", json={**payload, **context}).status_code == 422
+            assert api.post("/v1/read", json={"request": "domain.read", "action": "workspace.write",
+                                              "arguments": {}}).status_code == 422
+            assert api.post("/v1/read", json={"request": "domain.read", "action": "workspace.search",
+                                              "arguments": {}}).status_code == 422
+            pool.connection.assert_not_called()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 def test_event_buffer_resumes_and_requires_resync_after_eviction_or_restart():
     from assistant_agent.management_events import EventBuffer
 

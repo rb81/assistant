@@ -17,7 +17,7 @@ from pydantic import TypeAdapter, ValidationError
 from .admin_commands import redact_secrets
 from .config import database_url, load_config
 from .database import json_safe
-from .management_contracts import ManagementReadRequest
+from .management_contracts import ManagementReadRequest, is_persistent_workspace_read
 from .management_operator import execute
 from .requests import TransactionDatabase
 
@@ -38,6 +38,9 @@ READ_KINDS = {
 def operator_request(request):
     """Translate only allowlisted typed reads into the existing domain boundary."""
     payload = request.model_dump()
+    if is_persistent_workspace_read(payload):
+        payload.pop("request")
+        return {"kind": "domain.read", **payload}
     name = payload.pop("request")
     if name not in READ_KINDS:
         raise ValueError("This operation is not available on the read service.")
@@ -133,13 +136,16 @@ def create_server(address, token, config, pool):
                 return
             started = time.monotonic()
             try:
-                with pool.connection(timeout=5) as connection:
-                    with connection.transaction():
-                        # Delivery polling renews leases; acknowledgements/reconciliation also write.
-                        mode = "" if payload["kind"] == "clients.read" else " READ ONLY"
-                        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" + mode)
-                        connection.execute("SET LOCAL statement_timeout = '10s'")
-                        result = read(TransactionDatabase(connection), config, payload)
+                if payload["kind"] == "domain.read":
+                    result = read(None, config, payload)
+                else:
+                    with pool.connection(timeout=5) as connection:
+                        with connection.transaction():
+                            # Delivery polling renews leases; acknowledgements/reconciliation also write.
+                            mode = "" if payload["kind"] == "clients.read" else " READ ONLY"
+                            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ" + mode)
+                            connection.execute("SET LOCAL statement_timeout = '10s'")
+                            result = read(TransactionDatabase(connection), config, payload)
                 self.respond(200, {"result": redact_secrets(json_safe(result))})
             except (PoolTimeout, psycopg.OperationalError, psycopg.errors.QueryCanceled):
                 LOGGER.warning("Management read temporarily unavailable (%s)", payload["kind"])

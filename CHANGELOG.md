@@ -2,6 +2,9 @@
 
 ## Unreleased: Server and client management refresh
 
+- Serve unscoped workspace listings and file reads through the existing private,
+  read-only management reader rather than starting a container for every request.
+  Workspace path restrictions and isolated writes remain unchanged.
 - Add configurable goal supervision for all tasks, reminders, scheduled scripts,
   or on-demand tasks, off by default. Persist goals, review completion and failure
   proposals with read-only evidence retrieval, and return bounded correction

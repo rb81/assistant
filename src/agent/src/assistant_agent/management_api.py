@@ -34,6 +34,7 @@ from .management_contracts import (
     ConversationsResponse, TaskActivityResponse, TaskDeletionPreviewResponse, TaskMessagesResponse, TaskSummaryResponse,
     ClientAcknowledgmentRequest, ClientAcknowledgmentResponse, ClientHistoryResponse, ClientPollResponse,
     DomainReadRequest, READ_SERVICE_REQUESTS, StructuredConfigurationResponse, ModelSettingsResponse, SettingChoicesResponse,
+    is_persistent_workspace_read,
     ProviderModelCatalogResponse,
 )
 from . import settings_schema
@@ -1188,7 +1189,7 @@ class ManagementService:
         reader_url = os.environ.get("ASSISTANT_MANAGEMENT_READER_URL")
         # A deployed read service never falls back to launching a container on failure.
         if reader_url:
-            if request["request"] in READ_SERVICE_REQUESTS and not (
+            if (request["request"] in READ_SERVICE_REQUESTS or is_persistent_workspace_read(request)) and not (
                     request["request"] == "clients.read" and request.get("action") == "reconcile"):
                 if reader_url != "http://management-reader:8766":
                     raise PublicSetupError("Management read service address is invalid.")
@@ -1196,20 +1197,21 @@ class ManagementService:
                     response = self.reader_client.post(
                         reader_url + "/v1/read", json=request,
                         headers={"Authorization": "Bearer " + read_token(token_path(self.root))},
+                        timeout=180 if is_persistent_workspace_read(request) and request["action"] == "workspace.read" else 15,
                     )
                     if response.status_code == 503:
                         raise ManagementExecutorUnavailable("Management reads are temporarily unavailable; retry.")
                     if response.status_code != 200:
-                        raise PublicSetupError("Conversation service could not complete this read. "
+                        raise PublicSetupError("Management read service could not complete this read. "
                                                "Check its health and migrations, then refresh.")
                     body = response.json()
                     if not isinstance(body, dict) or not isinstance(body.get("result"), dict):
                         raise ValueError
                     return body["result"]
                 except httpx.HTTPError:
-                    raise ManagementExecutorUnavailable("Conversation service is unavailable; retry.") from None
+                    raise ManagementExecutorUnavailable("Management read service is unavailable; retry.") from None
                 except ValueError:
-                    raise PublicSetupError("Conversation service returned an invalid response.") from None
+                    raise PublicSetupError("Management read service returned an invalid response.") from None
         executor_url = os.environ.get("ASSISTANT_MANAGEMENT_EXECUTOR_URL")
         if not executor_url:
             return None

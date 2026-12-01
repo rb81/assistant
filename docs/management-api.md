@@ -242,10 +242,13 @@ visibly rather than silently replacing them; do not offer them as new choices.
 
 ### Persistent reads and live invalidations
 
-Updated Compose deployments route ordinary conversation, task, record, and client
-delivery reads through a private pooled read service, independently of deployment
-mutations. It has database/config access and read-only shared files, not a Docker
-socket or installation-root mount. Reconciliation and approval reviews remain in
+Updated Compose deployments route ordinary conversation, task, record, client
+delivery, and unscoped `workspace.list` and `workspace.read` requests through a
+private pooled read service, independently of deployment mutations. Existing
+workspace path and internal-file restrictions still apply. Context-scoped
+workspace requests remain on the isolated executor. The reader has database/config
+access and read-only shared files, not a Docker socket or installation-root mount.
+Reconciliation and approval reviews remain in
 the isolated executor because they can write or trigger external effects.
 An unavailable reader returns an explicit error, never a disposable-container
 fallback. Older deployments retain their prior read path until upgraded.

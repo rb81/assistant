@@ -13,6 +13,15 @@ READ_SERVICE_REQUESTS = frozenset({
 })
 
 
+def is_persistent_workspace_read(request):
+    """Only unscoped, side-effect-free workspace reads belong to the pooled reader."""
+    return (
+        request.get("request") == "domain.read"
+        and request.get("action") in {"workspace.list", "workspace.read"}
+        and all(request.get(key) is None for key in ("task_id", "workstream_id", "client_id"))
+    )
+
+
 class HealthResponse(BaseModel):
     api_version: Literal[1]
     instance_id: str
