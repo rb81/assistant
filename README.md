@@ -1,3 +1,8 @@
+> [!NOTE]
+> This project has been superseded by [Falco](https://github.com/rb81/falco) which was built on the learnings of this project. Falco introduces numerous improvements, including a much simpler installation, setup, and configuration process. It also introduces a new plugin architecture allowing anyone to build their own plugins using JavaScript. **The current state of this project does work well, but will no longer be supported.**
+
+---
+
 <p align="center">
   <img src="docs/assets/assistant-wide.png" alt="Assistant">
 </p>
